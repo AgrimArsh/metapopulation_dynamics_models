@@ -287,7 +287,7 @@ def sim_run_grid(
     history_bra = np.zeros((iter, N_grid, N_grid), dtype=int)
 
     for t in range(iter):
-        print('log', t)
+        
         # Record present state at this step
         history_chl[t, :, :] = present_chl_f.reshape((N_grid, N_grid))
         history_bra[t, :, :] = present_bra_f.reshape((N_grid, N_grid))
@@ -327,7 +327,7 @@ def sim_run_grid(
 
         # Determine next presence for each species in each flask
         nex_chl = np.zeros(P, dtype=int)
-        nex_bra = np.zeros(P, dbtype=int)
+        nex_bra = np.zeros(P, dtype=int)
         for p in range(P):
             # Chl
             if present_chl_f[p] == 1:
@@ -346,7 +346,6 @@ def sim_run_grid(
         R_next = np.empty_like(R_curr)
         B_next = np.empty_like(B_curr)
         for p in range(P):
-            print('log ' + str(t) + "." + str(p))
             # call RK4 integrator for this flask
             if NUMBA_AVAILABLE:
                 Nf, Cf, Rf, Bf = _sim_rk4_single_jit(
@@ -383,7 +382,7 @@ def sim_run_grid(
 
 
 if __name__ == "__main__":
-    # small demo run
+    # Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella
     N = 10
     Ni = 50
     A = 10
@@ -406,18 +405,22 @@ if __name__ == "__main__":
     R0 = 10
     B0 = 20
 
-    initial_state = [[(1, 1) for j in range(N)] for i in range(N)]
+    start_state = [[(1,1) for _ in range(10)] for j in range(10)]
+    for i in range(3,7):
+        for j in range(3, 7):
+            start_state[i][j] = (1, 0)
 
     hist_chl, hist_bra = sim_run_grid(
         N,
         Ni, A, eps, m, lamb, Kc, Kb, bc, bb, e, x, alpha, y, beta, delta,
         N0, C0, R0, B0,
-        initial_state,
+        initial_state = start_state,
         iter=10000,
-        dt=0.01,
+        dt=0.001,
         steps=200,
         rng_seed=123,
     )
 
-    print('Demo finished. hist_chl =', hist_chl)
+    np.save(fname='HIST_BRA_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', X=hist_bra)
+    np.savetxt(fname='HIST_CHL_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', X = hist_chl)
     
