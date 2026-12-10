@@ -1,0 +1,8 @@
+started Fri Dec 11 00:47:16 2026
+workers 16
+settings {'workers': 16, 'out': '/home/skyrim-01/Documents/codes/simulations/ecology/results', 'only': 'ni,delta,grid', 'runs': 200, 'iter': 25, 'ni_values': '0:50:51', 'delta_values': '0:1.8:51', 'ni_fixed': 50.0, 'delta_fixed': 0.5, 'grid_runs': 200, 'grid_iter': 10000, 'seed': 12345, 'quick': False, 'skip_ode': False}
+
+ni sweep: done
+delta sweep: done
+grid: 200 runs
+total 27.6 min
