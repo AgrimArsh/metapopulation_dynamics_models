@@ -28,7 +28,8 @@ flasks. The implementation follows a two-phase model:
 # CELL-1
 
 eps, m, lamb, Kc, Kb, bc, bb = 0.25, 0.055, 0.4, 4.3, 15, 3.3, 2.25     # Fussmann parameters 
-e, A1, x, alpha, y, beta = 10, 10, 1.5, 0.8, 2, 20                      # Hanski parameters
+# FIX: separate names per cell (previously CELL-2 overwrote these globals)
+e1, A1, x1, alpha1, y1, beta1 = 10, 10, 1.5, 0.8, 2, 20                 # Hanski parameters
 d12 = 1                                                                 # Distance parameters
 
 STATE_1_HISTORY = []
@@ -37,7 +38,7 @@ STATE_1_HISTORY = []
 # CELL-2
 
 eps, m, lamb, Kc, Kb, bc, bb = 0.25, 0.055, 0.4, 4.3, 15, 3.3, 2.25     # Fussmann parameters 
-e, A2, x, alpha, y, beta = 3, 2, 2.4, 0.1, 2, 10                        # Hanski parameters
+e2, A2, x2, alpha2, y2, beta2 = 3, 2, 2.4, 0.1, 2, 10                   # Hanski parameters
 d21 = 1                                                                 # Distance parameters
 
 STATE_2_HISTORY = []                                
@@ -113,7 +114,7 @@ def _sim_rk4_py(N0, C0, R0, B0, dt=0.01, steps=20000, delta=0.50, Ni=50.0):
     return N_iter, C_iter, R_iter, B_iter
 
 if NUMBA_AVAILABLE:
-    @njit
+    @njit(cache=True)
     def _rhs_jit(N, C, R, B, delta, Ni, Kc, Kb, bc, bb, eps, m, lamb):
         """Numba-jitted RHS function matching `_rhs` but with explicit params.
 
@@ -166,34 +167,70 @@ def sim(N0, C0, R0, B0, dt = 0.01, iter = 100000, delta = 0.50, Ni = 50, use_num
     else:
         return _sim_rk4_py(N0, C0, R0, B0, dt, iter, delta, Ni)
 
+if NUMBA_AVAILABLE:
+    @njit(cache=True)
+    def _sim_rk4_final_jit(N0, C0, R0, B0, dt, steps, delta, Ni, Kc, Kb, bc, bb, eps, m, lamb):
+        """Same RK4 integration as `_sim_rk4_jit`, but returns only the final
+        state (no per-step lists). Numerically identical end point, much faster."""
+        N = N0; C = C0; R = R0; B = B0
+        for i in range(steps):
+            k1 = _rhs_jit(N, C, R, B, delta, Ni, Kc, Kb, bc, bb, eps, m, lamb)
+            k2 = _rhs_jit(N + 0.5*dt*k1[0], C + 0.5*dt*k1[1], R + 0.5*dt*k1[2], B + 0.5*dt*k1[3], delta, Ni, Kc, Kb, bc, bb, eps, m, lamb)
+            k3 = _rhs_jit(N + 0.5*dt*k2[0], C + 0.5*dt*k2[1], R + 0.5*dt*k2[2], B + 0.5*dt*k2[3], delta, Ni, Kc, Kb, bc, bb, eps, m, lamb)
+            k4 = _rhs_jit(N + dt*k3[0], C + dt*k3[1], R + dt*k3[2], B + dt*k3[3], delta, Ni, Kc, Kb, bc, bb, eps, m, lamb)
+            N += (dt/6.0)*(k1[0] + 2*k2[0] + 2*k3[0] + k4[0])
+            C += (dt/6.0)*(k1[1] + 2*k2[1] + 2*k3[1] + k4[1])
+            R += (dt/6.0)*(k1[2] + 2*k2[2] + 2*k3[2] + k4[2])
+            B += (dt/6.0)*(k1[3] + 2*k2[3] + 2*k3[3] + k4[3])
+        return N, C, R, B
+
+
+def sim_final(N0, C0, R0, B0, dt=0.01, iter=100000, delta=0.50, Ni=50):
+    """End state of `sim(...)` without storing the trajectory."""
+    if NUMBA_AVAILABLE:
+        return _sim_rk4_final_jit(float(N0), float(C0), float(R0), float(B0), dt, iter, float(delta), float(Ni), Kc, Kb, bc, bb, eps, m, lamb)
+    out = _sim_rk4_py(N0, C0, R0, B0, dt, iter, delta, Ni)
+    return out[0][-1], out[1][-1], out[2][-1], out[3][-1]
+
+
+def _hanski_step(present, other_present, e_i, A_i, x_i, alpha_i, y_i, beta_i, A_j, d_ij):
+    """One discrete extinction/colonization draw for one species in one flask.
+
+    present        : 0/1 occupancy of this species in this (target) flask
+    other_present  : 0/1 occupancy of the same species in the other (source) flask
+    Returns (next_occupancy, number_of_immigrants).
+    """
+    E = min(1.0, e_i / (A_i ** x_i))                       # Extinction probability
+    # FIX: connectivity uses exp() (was e**, with e the extinction constant)
+    # FIX: connectivity uses the SOURCE flask's area A_j (was the target's own area)
+    S = other_present * math.exp(-alpha_i * d_ij) * A_j
+    Cp = 0.0 if S == 0 else 1.0 / (1.0 + (y_i / S) ** 2)  # Colonization probability
+    M = beta_i * S                                         # Number of immigrants
+    if present == 1:
+        nxt = 0 if random.random() < E else 1
+    else:
+        nxt = 1 if random.random() < Cp else 0
+    return nxt, M
+
+
 def sim_run(
         Ni,
         N1_0, C1_0, R1_0, B1_0, N2_0, C2_0, R2_0, B2_0,
         initial_state: Annotated[dict, "should be in the format [(state00, state01), (state10, state11)]"],
-        iter: int = 10, 
+        iter: int = 10,
+        delta: float = 0.50,
+        record_densities: bool = False,
         ):
     """Run the two-flask simulation including stochastic colonization/extinction.
 
-    Parameters
-    ----------
-    N1_0, C1_0, R1_0, B1_0 : float
-        Initial conditions for flask 1.
-    N2_0, C2_0, R2_0, B2_0 : float
-        Initial conditions for flask 2.
-    initial_state : sequence
-        A sequence of two tuples describing presence/absence of the two
-        species in each flask: `[(s00, s01), (s10, s11)]`. Each entry must be
-        `0` (absent) or `1` (present).
-    iter : int
-        Number of discrete migration/observation steps to run.
-
-    Returns
-    -------
-    list
-        A list containing the histories `[STATE_1_HISTORY, STATE_2_HISTORY]`.
+    Same model as before; bugs fixed (see comments marked FIX). `delta` is now
+    passed through to the continuous submodel (it was fixed at 0.5).
+    If `record_densities` is True, also returns the end-of-interval (N, C, R, B)
+    for each flask.
     """
     STATE_1_HISTORY.clear()
     STATE_2_HISTORY.clear()
+    dens1, dens2 = [], []
 
     present_state = [tuple(initial_state[0]), tuple(initial_state[1])]
 
@@ -211,99 +248,32 @@ def sim_run(
         STATE_1_HISTORY.append(present_state[0])
         STATE_2_HISTORY.append(present_state[1])
 
-        # Extinctions, if presently occupied
-
-        # CELL-1
-        E00 = min(1.0, e/(A1**x))                                                # Extinction probability        
-        S00 = present_state[1][0]*(e**(-alpha*d12))*A1                           # Distance metric
-        if S00 == 0:
-            C00 = 0
-        else:
-            C00 = 1/(1 + (y/S00)**2)                                             # Colonization probability
-        M00 = beta*S00                                                           # Number of immigrants
-        
-
-        E01 = min(1.0, e/(A1**x))                                                # Extinction probability
-        S01 = present_state[1][1]*(e**(-alpha*d12))*A1                           # Distance metric
-        if S01 == 0:
-            C01 = 0
-        else:
-            C01 = 1/(1 + (y/S01)**2)                                             # Colonization probability
-        M01 = beta*S01                                                           # Number of immigrants
-
-        if present_state[0][0] == 1:
-            if random.random() < E00:
-                nex00 = 0
-            else:
-                nex00 = 1
-        elif present_state[0][0] == 0:
-            if random.random() < C00:
-                nex00 = 1
-            else: 
-                nex00 = 0
-        if present_state[0][1] == 1:
-            if random.random() < E01:
-                nex01 = 0
-            else:
-                nex01 = 1
-        elif present_state[0][1] == 0:
-            if random.random() < C01:
-                nex01 = 1
-            else: 
-                nex01 = 0
-
-
-        # CELL-2
-        E10 = min(1.0, e/(A2**x))                                                # Extinction probability
-        S10 = present_state[0][0]*(e**(-alpha*d21))*A2                           # Distance metric
-        if S10 == 0:
-            C10 = 0
-        else:
-            C10 = 1/(1 + (y/S10)**2)                                             # Colonization probability
-        M10 = beta*S10   
-        
-        E11 = min(1.0, e/(A2**x))                                                # Extinction probability
-        S11 = present_state[0][1]*(e**(-alpha*d21))*A2                           # Distance metric
-        if S11 == 0:
-            C11 = 0
-        else:
-            C11 = 1/(1 + (y/S11)**2)                                             # Colonization probability
-        M11 = beta*S11  
-
-        if present_state[1][0] == 1:
-            if random.random() < E10:
-                nex10 = 0
-            else:
-                nex10 = 1
-        elif present_state[1][0] == 0:
-            if random.random() < C10:
-                nex10 = 1
-            else: 
-                nex10 = 0
-        if present_state[1][1] == 1:
-            if random.random() < E11:
-                nex11 = 0
-            else:
-                nex11 = 1
-        elif present_state[1][1] == 0:
-            if random.random() < C11:
-                nex11 = 1
-            else: 
-                nex11 = 0
+        # CELL-1 (targets flask 1, sources flask 2)
+        nex00, M00 = _hanski_step(present_state[0][0], present_state[1][0], e1, A1, x1, alpha1, y1, beta1, A2, d12)
+        nex01, M01 = _hanski_step(present_state[0][1], present_state[1][1], e1, A1, x1, alpha1, y1, beta1, A2, d12)
+        # CELL-2 (targets flask 2, sources flask 1)
+        nex10, M10 = _hanski_step(present_state[1][0], present_state[0][0], e2, A2, x2, alpha2, y2, beta2, A1, d21)
+        nex11, M11 = _hanski_step(present_state[1][1], present_state[0][1], e2, A2, x2, alpha2, y2, beta2, A1, d21)
 
         # Run the continuous-time submodel for each flask
+        # FIX: Brachionus immigrants are added to R (fertile) as well as B (total);
+        # previously R stayed 0 after a recolonization, so recolonists could never reproduce.
+        N1f, C1f, R1f, B1f = sim_final(N1_0, C1_0, R1_0, B1_0, Ni=Ni, delta=delta)
+        N1_0, C1_0, R1_0, B1_0 = N1f, (C1f+M00)*nex00, (R1f+M01)*nex01, (B1f+M01)*nex01
 
-        N1_iter, C1_iter, R1_iter, B1_iter = sim(N1_0, C1_0, R1_0, B1_0, Ni=Ni)
-        N1_0, C1_0, R1_0, B1_0 = N1_iter[-1], (C1_iter[-1]+M00)*nex00, R1_iter[-1]*nex01, (B1_iter[-1]+M01)*nex01    # either one goes extinct in flask 1
+        N2f, C2f, R2f, B2f = sim_final(N2_0, C2_0, R2_0, B2_0, Ni=Ni, delta=delta)
+        N2_0, C2_0, R2_0, B2_0 = N2f, (C2f+M10)*nex10, (R2f+M11)*nex11, (B2f+M11)*nex11
 
-
-        N2_iter, C2_iter, R2_iter, B2_iter = sim(N2_0, C2_0, R2_0, B2_0, Ni = Ni)
-        N2_0, C2_0, R2_0, B2_0 = N2_iter[-1], (C2_iter[-1]+M10)*nex10, R2_iter[-1]*nex11, (B2_iter[-1]+M11)*nex11     # either one goes extinct in flask 2
+        if record_densities:
+            dens1.append((N1f, C1f, R1f, B1f))
+            dens2.append((N2f, C2f, R2f, B2f))
 
         present_state[0] = (nex00, nex01)
         present_state[1] = (nex10, nex11)
 
-    return [STATE_1_HISTORY, STATE_2_HISTORY]
+    if record_densities:
+        return [list(STATE_1_HISTORY), list(STATE_2_HISTORY)], (dens1, dens2)
+    return [list(STATE_1_HISTORY), list(STATE_2_HISTORY)]
 
 def _state_label(tup):
     """Return a compact human-readable label for a state tuple (chl, br)."""
@@ -337,6 +307,3 @@ def _tabulate_histories(histories, limit=None):
         s1 = _state_label(hist1[i])
         s2 = _state_label(hist2[i])
         print(f"{i:<{w_step}} {s1:<{w_s}} {s2:<{w_s}}")
-
-if NUMBA_AVAILABLE:
-    print('NUMBA AVAILABLE')

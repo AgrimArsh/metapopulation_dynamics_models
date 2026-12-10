@@ -101,7 +101,7 @@ def _sim_rk4_single(N0, C0, R0, B0, dt, steps, delta, Ni, Kc, Kb, bc, bb, eps, m
 
 
 if NUMBA_AVAILABLE:
-    @njit
+    @njit(cache=True)
     def _compute_S_all_jit(D, present, A_sources, alpha):
         P = D.shape[0]
         S = np.zeros(P, dtype=np.float64)
@@ -109,12 +109,12 @@ if NUMBA_AVAILABLE:
             s = 0.0
             ap = alpha[p]
             for j in range(P):
-                if present[j] != 0:
+                if present[j] != 0 and j != p:  # FIX: exclude the flask itself (Hanski sum is over j != i)
                     s += A_sources[j] * math.exp(-ap * D[p, j])
             S[p] = s
         return S
 
-    @njit
+    @njit(cache=True)
     def _sim_rk4_single_jit(N0, C0, R0, B0, dt, steps, delta, Ni, Kc, Kb, bc, bb, eps, m, lamb):
         N = N0; C = C0; R = R0; B = B0
         for _ in range(steps):
@@ -145,7 +145,7 @@ if NUMBA_AVAILABLE:
             k3_N = delta * (Ni - N3) - Fc * C3
             k3_C = Fc * C3 - Fb * B3 / eps - delta * C3
             k3_R = Fb * R3 - (delta + m + lamb) * R3
-            k3_B = Fb * R3 - (delta + m) * R3
+            k3_B = Fb * R3 - (delta + m) * B3  # FIX: was * R3
 
             N4 = N + dt * k3_N
             C4 = C + dt * k3_C
@@ -156,7 +156,7 @@ if NUMBA_AVAILABLE:
             k4_N = delta * (Ni - N4) - Fc * C4
             k4_C = Fc * C4 - Fb * B4 / eps - delta * C4
             k4_R = Fb * R4 - (delta + m + lamb) * R4
-            k4_B = Fb * R4 - (delta + m) * R4
+            k4_B = Fb * R4 - (delta + m) * B4  # FIX: was * R4
 
             N = N + (dt / 6.0) * (k1_N + 2.0 * k2_N + 2.0 * k3_N + k4_N)
             C = C + (dt / 6.0) * (k1_C + 2.0 * k2_C + 2.0 * k3_C + k4_C)
@@ -301,8 +301,9 @@ def sim_run_grid(
             # Broadcasted numpy computation: exp(-alpha_p * D_pj) * (A_j * p_j)
             A_present_chl = A_f * present_chl_f
             A_present_bra = A_f * present_bra_f
-            S_chl = (np.exp(-alpha_f[:, None] * D) * A_present_chl[None, :]).sum(axis=1)
-            S_bra = (np.exp(-alpha_f[:, None] * D) * A_present_bra[None, :]).sum(axis=1)
+            offdiag = 1.0 - np.eye(P)  # FIX: exclude the flask itself
+            S_chl = (offdiag * np.exp(-alpha_f[:, None] * D) * A_present_chl[None, :]).sum(axis=1)
+            S_bra = (offdiag * np.exp(-alpha_f[:, None] * D) * A_present_bra[None, :]).sum(axis=1)
 
         # Colonization probabilities and immigrant numbers
         C_chl = np.zeros(P, dtype=float)
@@ -366,7 +367,7 @@ def sim_run_grid(
             # Chlorophyll and Brine shrimp are affected by colonists for their
             # respective species if the discrete colonization succeeded.
             C_next[p] = (Cf + M_chl[p]) * nex_chl[p]
-            R_next[p] = Rf * nex_bra[p]
+            R_next[p] = (Rf + M_bra[p]) * nex_bra[p]  # FIX: colonists are fertile too
             B_next[p] = (Bf + M_bra[p]) * nex_bra[p]
 
         # Update for next discrete iteration
@@ -405,10 +406,11 @@ if __name__ == "__main__":
     R0 = 10
     B0 = 20
 
-    start_state = [[(1,1) for _ in range(10)] for j in range(10)]
+    # FIX: layout matched to the description (was reversed)
+    start_state = [[(1,0) for _ in range(10)] for j in range(10)]
     for i in range(3,7):
         for j in range(3, 7):
-            start_state[i][j] = (1, 0)
+            start_state[i][j] = (1, 1)
 
     hist_chl, hist_bra = sim_run_grid(
         N,
@@ -421,6 +423,6 @@ if __name__ == "__main__":
         rng_seed=123,
     )
 
-    np.save(fname='HIST_BRA_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', X=hist_bra)
-    np.savetxt(fname='HIST_CHL_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', X = hist_chl)
+    np.save('HIST_BRA_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', hist_bra)
+    np.save('HIST_CHL_Run with middle 16 containing both chlorella and brachionus and rest containing only chlorella.npy', hist_chl)  # FIX: savetxt cannot write 3-D arrays
     

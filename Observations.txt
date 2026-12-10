@@ -1,0 +1,1 @@
+1. In the case when Hanski parameters and Fussmann parameters are independent, there is observed no correlation between the curves. This is expected since the population sizes from the chemostat equations never feed into the extinction or colonization chances.
