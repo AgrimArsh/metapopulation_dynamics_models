@@ -53,8 +53,17 @@ def sim_run_22(
         delta: float = 0.50,
         beta2: float = 1.0,
         record_densities: bool = False,
+        T: float = 1000.0,
+        dt: float = 0.01,
         ):
-    """Two-flask Model 2.2. Same call signature/return as sim_run_pop (Model 2.1)."""
+    """Two-flask Model 2.2. Same call signature/return as sim_run_pop (Model 2.1).
+
+    T  : length of the chemostat (Fussmann) phase between migration events
+         (default 1000, as before). Integrated with RK4 in round(T/dt) steps.
+    dt : RK4 step (automatically reduced to T/10 if T < 10*dt).
+    """
+    dt = min(dt, T / 10.0)
+    n_steps = max(1, int(round(T / dt)))
     h1, h2, dens1, dens2 = [], [], [], []
     st = [tuple(initial_state[0]), tuple(initial_state[1])]
     s1 = [N1_0, C1_0 * st[0][0], R1_0 * st[0][1], B1_0 * st[0][1]]
@@ -65,8 +74,8 @@ def sim_run_22(
     for t in range(iter):
         h1.append(st[0]); h2.append(st[1])
         # 1. chemostat interval
-        f1 = list(sim_final(*s1, Ni=Ni, delta=delta))
-        f2 = list(sim_final(*s2, Ni=Ni, delta=delta))
+        f1 = list(sim_final(*s1, dt=dt, iter=n_steps, Ni=Ni, delta=delta))
+        f2 = list(sim_final(*s2, dt=dt, iter=n_steps, Ni=Ni, delta=delta))
         if record_densities:
             dens1.append(tuple(f1)); dens2.append(tuple(f2))
         # 2. connectivity (as Model 2.1) and population-dependent extinction (new)

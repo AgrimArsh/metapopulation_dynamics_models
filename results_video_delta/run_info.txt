@@ -1,0 +1,3 @@
+Thu Dec 17 15:29:10 2026
+settings {'param': 'delta', 'workers': 16, 'out': '/home/skyrim-01/Documents/codes/simulations/ecology/results_video_delta', 'T_values': '0.3:1000:30', 'ni_values': '0:100:26', 'delta_values': '0:1.8:37', 'ni_fixed': 80.0, 'delta_fixed': 0.5, 'runs': 200, 'iter': 50, 'runaway': 10000.0, 'init': 'equilibrium', 'fps': 3.0, 'dpi': 110, 'save_frames': False, 'render_only': None, 'seed': 7, 'quick': False}
+simulation 36.7 min
