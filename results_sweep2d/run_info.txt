@@ -1,0 +1,1 @@
+Thu Dec 17 22:33:01 2026  settings {'workers': 16, 'out': '/home/skyrim-01/Documents/codes/simulations/ecology/results_sweep2d', 'ni_values': '0:500:21', 'delta_values': '0:1.75:15', 'runs': 4, 'steps': 100, 'T': 1000.0, 'layout': 'all', 'x_min': 0.0, 'seed': 31, 'quick': False, 'estimate': False, 'plot_only': False}  this session 2.84 h
