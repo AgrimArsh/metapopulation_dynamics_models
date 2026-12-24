@@ -1,0 +1,2 @@
+Thu Dec 24 02:16:41 2026  settings {'T_values': '0.1:1000:17', 'h_ref_list': '1e-5,1e-4,1e-3,1e-2,1e-1', 'x_min': 0.0, 'total_time': 10000.0, 'ni_list': '50,80', 'delta': 0.5, 'runs': 8, 'mu': 0.1, 'mu_C': None, 'mu_B': None, 'hold': 'fraction', 'rate': 0.01, 'mu_max': 0.5, 'ext_mode': 'both', 'network': 'torus', 'layout': 'block', 'workers': 16, 'seed': 23, 'out': '/home/skyrim-01/Documents/codes/simulations/ecology/results_Tsweep_model_2_3_fraction', 'quick': False, 'plot_only': False}
+  this session 0.32 h

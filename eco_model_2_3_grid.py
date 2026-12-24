@@ -1,6 +1,11 @@
 """Model 2.3 (network version): Model 2.2 with time made consistent, so that the
 interval T between dispersal events can be varied from T << tau to T >> tau.
 
+Model 2.3 = extinction as a rate (point 1) + deterministic, mass-conserving dispersal
+(dispersal="flow", the default here). The random, Hanski-style dispersal described in
+point 3 is Model 2.4 (eco_model_2_4_grid.py, which uses this file's code with
+dispersal="hanski"); it is kept here so both models share one implementation.
+
 What changes from Model 2.2
 ---------------------------
 1. Extinction is a RATE (hazard), not one draw per event.
@@ -21,11 +26,30 @@ What changes from Model 2.2
    a small immigrant group has a high hazard (X small) and usually dies out unless it
    grows. "Occupied" simply means density > 0.
 
-3. Dispersal conserves mass. At each event, for each dispersing variable,
-       X <- X - (mu / k_max) * L X ,   L = graph Laplacian of the network,
-   i.e. symmetric flow along every link. Nothing is created or lost, and a uniform
-   state stays uniform. mu_N, mu_C, mu_B set the fraction moved for nutrient, algae
-   and rotifers (R moves with B). Equal values = medium transfer.
+3. How much disperses is deterministic; WHERE it goes is random (Hanski's rules).
+   At each event a fixed fraction leaves every flask: mu_C of the algae, mu_B of the
+   rotifers (R moves with B), mu_N of the nutrient (0 by default: organisms migrate,
+   the medium does not). Each flask's emigrants of a species are split into n_packets
+   equal packets, and each packet lands in ONE flask drawn at random:
+     dispersal="hanski" (Model 2.4): any other flask i, with probability
+                  proportional to exp(-alpha d_ji), d = shortest-path distance on the
+                  network (Manhattan distance on the open grid, wrapped on the torus).
+                  This is the distance rule of Hanski's connectivity.
+     dispersal="packets": a neighbour only, with probability proportional to A_ji.
+     dispersal="flow"   : deterministic symmetric flow along every link (Model 2.3),
+                  X <- X - (mu / k_max) L X (the mean-field reference: no randomness).
+   Arrivals into a flask that does NOT have the species establish with Hanski's
+   colonization probability, computed from the total amount S that landed there:
+       P(establish) = S^2 / (S^2 + y^2)          (colonize="hanski", default in random modes)
+   and are lost otherwise (dispersal mortality). Arrivals into a flask that already has
+   the species always join it (rescue). colonize="always" lets every arrival establish.
+   together=False (default): each species draws its own destinations (organisms move on
+   their own); together=True: one destination per packet for all species, as when a
+   volume of medium is pipetted.
+   n_packets = 1 is the most random (all emigrants of a species from a flask land in one
+   flask); as n_packets grows, the scatter tends to the deterministic kernel average.
+   Note: the colonization rule and the extinction hazard both penalise small arriving
+   groups; run colonize="always" as a check of how much the rule itself does.
 
 4. Topology is an input: build_network(kind, n_side) returns an adjacency matrix
    ("torus", "grid", or any networkx generator name with kwargs).
@@ -126,6 +150,15 @@ def build_network(kind="torus", n_side=10, seed=None, **kw):
     return nx.to_numpy_array(G), None
 
 
+def graph_distances(A):
+    """All-pairs shortest-path distances (number of links) on network A."""
+    P = A.shape[0]
+    D = np.where(A > 0, 1.0, np.inf); np.fill_diagonal(D, 0.0)
+    for k in range(P):
+        D = np.minimum(D, D[:, k:k + 1] + D[k:k + 1, :])
+    return D
+
+
 def laplacian_spectrum(A):
     k = A.sum(1)
     ev = np.sort(np.linalg.eigvalsh(np.diag(k) - A))
@@ -200,6 +233,8 @@ def _flow(Nv, Cv, Rv, Bv, Hc, Hb, thrC, thrB, T, dt, delta, Ni, x_min, hazard_on
 
 # ----------------------------------------------------------------------------- one run
 def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
+               dispersal="flow", n_packets=1, together=False, alpha=0.8,
+               colonize="hanski", y=2.0,
                ext_mode="hazard", h_ref=H_REF, dt=0.01, x_min=0.0, rng_seed=None,
                record_every=None, runaway=1e4):
     """One run of Model 2.3 on network A.
@@ -207,6 +242,14 @@ def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
     init_state : array (P, 2) of 0/1 flags (algae, rotifer) per flask; flasks start at
                  the matching single-flask equilibrium for (Ni, delta).
     mu         : (mu_N, mu_C, mu_B), fraction moved per event (R moves with B).
+    dispersal  : "flow" (deterministic; Model 2.3, default), "hanski" (random destination,
+                 any flask, weight exp(-alpha d); Model 2.4) or "packets" (random neighbour).
+    n_packets  : packets per flask per species per event; 1 = most random.
+    together   : one destination per packet for all species (medium transfer).
+    alpha      : distance decay of the Hanski kernel (Model 2.2's grid value 0.8).
+    colonize   : "hanski" (arrivals into a flask without the species establish with
+                 probability S^2/(S^2+y^2), S = amount that landed) or "always".
+    y          : Hanski's colonization constant (Model 2.2's value 2).
     ext_mode   : "hazard" (Model 2.3) or "event" (Model 2.2's one draw per event).
     h_ref      : extinction hazard at the reference state, per day (hazard mode only).
     x_min      : densities below this count as extinct at once (0 = off), e.g. 1 / Omega.
@@ -218,6 +261,18 @@ def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
     P = A.shape[0]
     k = A.sum(1); kmax = k.max()
     Lap = np.diag(k) - A
+    # destination weights: Hanski kernel over all other flasks, or neighbours only
+    if dispersal == "hanski":
+        Wd = np.exp(-alpha * graph_distances(A)); np.fill_diagonal(Wd, 0.0)
+    else:
+        Wd = A.copy()
+    cw = np.cumsum(Wd, 1); cw /= cw[:, -1:]
+    def destinations(n):
+        # n random destinations per flask, shape (P, n), drawn with weights Wd[j, :]
+        u = rng.random((P, n))
+        idx = (u[:, :, None] > cw[:, None, :]).sum(2)
+        return np.minimum(idx, P - 1)
+    col_C = 0; col_B = 0; fail_C = 0; fail_B = 0
     mu_N, mu_C, mu_B = mu
     alg, co = equilibria(Ni, delta)
     if alg is None:
@@ -264,11 +319,39 @@ def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
         survB = hadB & (Bv > 0)          # rotifers present through the whole interval
         if survB.any():
             min_B_occ = min(min_B_occ, float(mnB[survB].min()))
-        # dispersal (mass-conserving, symmetric flow along links)
-        Nv -= (mu_N / kmax) * (Lap @ Nv)
-        Cv -= (mu_C / kmax) * (Lap @ Cv)
-        Rv -= (mu_B / kmax) * (Lap @ Rv)
-        Bv -= (mu_B / kmax) * (Lap @ Bv)
+        # dispersal (mass-conserving)
+        if dispersal == "flow":   # deterministic symmetric flow along every link
+            Nv -= (mu_N / kmax) * (Lap @ Nv)
+            Cv -= (mu_C / kmax) * (Lap @ Cv)
+            Rv -= (mu_B / kmax) * (Lap @ Rv)
+            Bv -= (mu_B / kmax) * (Lap @ Bv)
+        else:                     # fixed amount leaves; random flask(s) receive it
+            m = n_packets
+            outs = [mu_N * Nv, mu_C * Cv, mu_B * Rv, mu_B * Bv]
+            Nv -= outs[0]; Cv -= outs[1]; Rv -= outs[2]; Bv -= outs[3]
+            if together:
+                dN = dC = dB = destinations(m)
+            else:
+                dN, dC, dB = destinations(m), destinations(m), destinations(m)
+            arr = [np.zeros(P) for _ in range(4)]
+            for a_, out_, d in zip(arr, outs, (dN, dC, dB, dB)):
+                np.add.at(a_, d.ravel(), np.repeat(out_ / m, m))
+            Nv += arr[0]
+            if colonize == "hanski":
+                # arrivals into a flask without the species establish with P = S^2/(S^2+y^2)
+                for X, A_ in ((Cv, arr[1]), (Bv, arr[3])):
+                    new = (X <= 0) & (A_ > 0)
+                    ok = rng.random(P) < A_ * A_ / (A_ * A_ + y * y)
+                    lost = new & ~ok
+                    if X is Cv:
+                        col_C += int((new & ok).sum()); fail_C += int(lost.sum())
+                        arr[1][lost] = 0.0
+                    else:
+                        col_B += int((new & ok).sum()); fail_B += int(lost.sum())
+                        arr[2][lost] = 0.0; arr[3][lost] = 0.0
+            else:
+                col_C += int(((Cv <= 0) & (arr[1] > 0)).sum()); col_B += int(((Bv <= 0) & (arr[3] > 0)).sum())
+            Cv += arr[1]; Rv += arr[2]; Bv += arr[3]
         np.maximum(Cv, 0.0, out=Cv); np.maximum(Rv, 0.0, out=Rv); np.maximum(Bv, 0.0, out=Bv)
         # (a species arriving in an empty flask uses the fresh clock drawn when it last died)
         ever_B |= Bv > 0
@@ -298,6 +381,12 @@ def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
     acc = np.array(occ_acc, float) if occ_acc else np.full((1, 5), np.nan)
     out = dict(Ni=Ni, delta=delta, T=T, total_time=total_time, events=n_ev, ext_mode=ext_mode,
                h_ref=float(h_ref) if hazard_on else float("nan"), x_min=x_min,
+               dispersal=dispersal, n_packets=n_packets if dispersal != "flow" else 0,
+               together=int(together), alpha=alpha if dispersal == "hanski" else float("nan"),
+               colonize=colonize if dispersal != "flow" else "flow", y=y,
+               col_C_per_flask_per_100d=100.0 * col_C / (P * total_time),
+               col_B_per_flask_per_100d=100.0 * col_B / (P * total_time),
+               failed_col_B_per_flask_per_100d=100.0 * fail_B / (P * total_time),
                mu_N=mu_N, mu_C=mu_C, mu_B=mu_B, P=P,
                ext_C_per_flask_per_100d=100.0 * ext_C / (P * total_time),
                ext_B_per_flask_per_100d=100.0 * ext_B / (P * total_time),
@@ -315,7 +404,9 @@ def sim_run_23(A, Ni, delta, T, total_time, init_state, mu=(0.1, 0.1, 0.1),
     return out
 
 
-SUMMARY_KEYS = ["ext_C_per_flask_per_100d", "ext_B_per_flask_per_100d", "t_regional_C",
+SUMMARY_KEYS = ["ext_C_per_flask_per_100d", "ext_B_per_flask_per_100d",
+                "col_C_per_flask_per_100d", "col_B_per_flask_per_100d",
+                "failed_col_B_per_flask_per_100d", "t_regional_C",
                 "t_regional_B", "surv_C", "surv_B", "frac_ever_B", "occ_C", "occ_B",
                 "meanC_occ", "meanB_occ", "sync_R", "final_meanC", "final_meanB",
                 "min_B_while_present", "runaway"]
